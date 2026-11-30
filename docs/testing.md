@@ -39,6 +39,10 @@ It checked the converted MP3 frames for mono and 64 kbps, decoded the result,
 and verified the original bytes were unchanged. On the local Windows account,
 the symlink-output test was skipped because symlink creation requires a privilege.
 FFmpeg is supplied separately and is not included in the repository.
+[Hosted run 46494838448](https://github.com/dvherk/silent-notetaker/actions/runs/46494838448)
+passed, but its runner lacked FFmpeg: three conversion tests and the
+browser-generated MP3 conversion were skipped there. CI now installs FFmpeg
+only as a test dependency when it is missing; the application does not bundle it.
 
 ## Milestone 1 local-core increment
 

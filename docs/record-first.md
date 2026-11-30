@@ -90,13 +90,24 @@ iOS or all-version support claim.
 
 A possible non-LGPL candidate is
 [`rusty_mp3` 1.2.2](https://docs.rs/crate/rusty_mp3/1.2.2), whose published
-manifest declares Apache-2.0 and whose documentation describes a streaming
-mono CBR encoder and Wasm builds. Its encoder and distribution compliance have
-not been independently validated here. The release is recent; evaluate its
-maintenance and license notices before adoption. More importantly, converting
-existing WebM recordings needs a bounded-memory browser decoding pipeline,
-failure recovery, and synthetic output checks on target browsers and devices.
-No browser encoder is bundled or implied by this candidate.
+manifest declares Apache-2.0 and has no runtime dependencies. Its package
+includes the Apache license; no separate NOTICE file appears in its published
+file listing. The project is active but this encoder is recent. No public
+GitHub security advisory was listed for the repository when checked; this is
+not proof that the code is secure.
+
+The exact 1.2.2 source reveals a blocker for the straightforward browser path:
+at 44.1 or 48 kHz, mono 64 kbps CBR enables its MPEG-1 reservoir by default
+and [banks encoded frames until finalization](https://github.com/Remade-With-Rust/remade_ffmpeg_rs/blob/f8f76ebd608e922faa7b24bd3dabec6ed5a302f4/crates/rusty_mp3/src/lib.rs#L1414-L1434),
+with [frames accumulated in a vector](https://github.com/Remade-With-Rust/remade_ffmpeg_rs/blob/f8f76ebd608e922faa7b24bd3dabec6ed5a302f4/crates/rusty_mp3/src/encode/mod.rs#L318-L337).
+The reservoir override is an environment variable, not a supported encoder
+configuration option for browser use. The resulting memory grows with meeting
+duration, contrary to the bounded-memory requirement. An MPEG-2 sample rate
+or lower-level frame API could avoid this specific path, but would need safe
+resampling or custom framing, respectively, and independent validation.
+Existing WebM recordings also need a bounded-memory browser decoding pipeline.
+No browser encoder is bundled; its output and distribution compliance have
+not been independently validated. The optional desktop helper remains available.
 
 Microsoft documents [MAI-Transcribe-2](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe)
 through Speech fast transcription using `enhancedMode.enabled=true`,

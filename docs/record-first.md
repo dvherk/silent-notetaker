@@ -74,13 +74,29 @@ mobile background workflow. It cannot guarantee that an already interrupted
 source contains all of the original audio.
 
 FFmpeg is not bundled or installed by this repository. Operators must supply and
-assess their own trusted build and its licenses. Browser encoder candidates
-investigated so far use LGPL-licensed [LAME](https://lame.sourceforge.io/license.txt)
+assess their own trusted build and its licenses. Browser-ready encoder candidates
+previously investigated use LGPL-licensed [LAME](https://lame.sourceforge.io/license.txt)
 or [Shine](https://github.com/toots/shine/blob/main/COPYING) despite some MIT
 wrapper labels. For example, the
 [wasm-media-encoders source](https://github.com/arseneyr/wasm-media-encoders/blob/master/.gitmodules)
 includes LAME as a submodule. Distributing an encoder requires a licensing
 decision and appropriate compliance review.
+
+On headless Windows Edge 158, both `MediaRecorder.isTypeSupported("audio/mpeg")`
+and `MediaRecorder.isTypeSupported("audio/mp3")` returned false. WebCodecs
+`AudioEncoder.isConfigSupported` also returned false for MP3 with one channel,
+64 kbps and either 44.1 or 48 kHz. This is a capability probe, not an Android,
+iOS or all-version support claim.
+
+A possible non-LGPL candidate is
+[`rusty_mp3` 1.2.2](https://docs.rs/crate/rusty_mp3/1.2.2), whose published
+manifest declares Apache-2.0 and whose documentation describes a streaming
+mono CBR encoder and Wasm builds. Its encoder and distribution compliance have
+not been independently validated here. The release is recent; evaluate its
+maintenance and license notices before adoption. More importantly, converting
+existing WebM recordings needs a bounded-memory browser decoding pipeline,
+failure recovery, and synthetic output checks on target browsers and devices.
+No browser encoder is bundled or implied by this candidate.
 
 Microsoft documents [MAI-Transcribe-2](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe)
 through Speech fast transcription using `enhancedMode.enabled=true`,

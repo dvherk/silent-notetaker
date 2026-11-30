@@ -14,6 +14,9 @@ during recording. Edge recorded `audio/webm;codecs=opus`; this is not evidence
 of native MP3, real microphone, Android/iOS, or cold-offline support.
 The local JavaScript suite passed 93 tests, including synthetic format fallback,
 interruption, consent and speaker-mapping cases.
+[Hosted run 46469237291](https://github.com/dvherk/silent-notetaker/actions/runs/46469237291)
+passed all jobs for commit `68008cf`, including the record-first browser smoke
+and existing Rust, Wasm, storage and live-path checks.
 
 ```powershell
 $env:SILENT_BROWSER_BIN = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'

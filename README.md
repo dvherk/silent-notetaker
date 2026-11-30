@@ -72,7 +72,9 @@ The design splits work across silicon so nothing contends: the **default ASR (Ne
 
 ## Quickstart
 
-**Requirements:** Chrome or Edge (most complete WebGPU support), a microphone, and a few hundred MB of free disk for the first-run model cache.
+**Requirements:** A browser with microphone and MediaRecorder support. Live
+transcription additionally requires a supported model and its first-run cache;
+Chrome or Edge have the most complete WebGPU support.
 
 **Hosted app:** **[silentnotetaker.com](https://silentnotetaker.com)**. The page fetches runtime scripts and model weights; the optional bridge sends meeting content to Claude only after explicit opt-in. Model weights may be cached on-device in the browser's private file system (OPFS). Complete offline operation depends on all required assets being available and has not been validated in this assessment.
 
@@ -84,11 +86,13 @@ cd silent-notetaker
 ./start.sh
 ```
 
-`start.sh` launches a local server with the right headers and opens the app at **http://localhost:8080**. Pick an engine, click **Start**, allow the mic, and talk. The first run downloads the selected model from Hugging Face and may cache it on-device. The launcher does not start the optional Claude bridge.
+`start.sh` launches a local server with the right headers and opens the app at **http://localhost:8080**. Choose **Record audio** for local recording and export without a model, or use **Start** for the existing live-transcription path. Live transcription downloads the selected model on first use and may cache it on-device. The launcher does not start the optional Claude bridge. See [record-first audio](docs/record-first.md) for codec, storage and cloud-transcription limitations.
 
 > **Why a server and not just opening the file?** The on-device models use multithreaded WebAssembly, which the browser only enables when the page is "cross-origin isolated" (it needs `SharedArrayBuffer`). That requires two HTTP headers (`COOP` + `COEP`) you can't set from a `file://` URL. `start.sh` runs a tiny server that sends them: a Rust (axum) one if you have `cargo`, otherwise a dependency-free Python fallback (`coi-server.py`). A plain `python -m http.server` will *load* the app but run single-threaded and several times slower.
 
-**Building the WebAssembly modules** (required for a fresh source checkout because generated packages are not committed):
+**Building the WebAssembly modules** (required for the live-transcription and
+other Rust-backed paths in a fresh source checkout; the local recorder does not
+depend on them):
 
 ```bash
 ./scripts/build-wasm.sh

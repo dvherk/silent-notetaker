@@ -60,6 +60,11 @@ jobs:
         env:
           SILENT_BROWSER_BIN: /usr/bin/google-chrome
         run: node scripts/browser-capture-smoke.mjs
+      - name: Exercise local record-first flow without cloud services
+        env:
+          SILENT_BROWSER_BIN: /usr/bin/google-chrome
+          SILENT_RECORD_FIRST_SMOKE: "1"
+        run: node scripts/browser-capture-smoke.mjs
 
   server-validation:
     name: "Standalone server tests and advisory scan"

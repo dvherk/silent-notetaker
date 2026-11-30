@@ -1,5 +1,15 @@
 # Known limitations
 
+## Record-first audio
+
+The record-first flow supports local capture, incremental browser storage,
+playback, audio export, local review and explicit per-recording speaker-name
+mapping. Browser storage is unencrypted and may be evicted; interrupted audio
+may be incomplete or unplayable. Native MP3 at 64 kbps and mono are requested
+where available, not guaranteed. The current tested fallback is WebM/Opus.
+There is no MP3 conversion, configured MAI provider, cloud upload queue or
+automatic upload. Android and iOS remain unverified. See `record-first.md`.
+
 ## Milestone 1 local-core increment
 
 The local-core changes add cleanup for failed capture setup and cancelled

@@ -1,5 +1,29 @@
 # Validation
 
+## Record-first audio
+
+The local recorder is tested separately from existing live transcription.
+`SILENT_RECORD_FIRST_SMOKE=1` runs the full shell in an isolated browser profile
+using a synthetic microphone, without generated Wasm packages or a cloud
+provider. The test simulates offline operation after page load, confirms a
+committed chunk before Stop, plays and downloads the finished file, checks the
+download bytes against IndexedDB, persists and removes an explicit speaker
+mapping, reloads during a second recording and exports its committed incomplete
+audio, then deletes the test records. It observes no external network requests
+during recording. Edge recorded `audio/webm;codecs=opus`; this is not evidence
+of native MP3, real microphone, Android/iOS, or cold-offline support.
+The local JavaScript suite passed 93 tests, including synthetic format fallback,
+interruption, consent and speaker-mapping cases.
+
+```powershell
+$env:SILENT_BROWSER_BIN = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+$env:SILENT_RECORD_FIRST_SMOKE = '1'
+node scripts\browser-capture-smoke.mjs
+```
+
+The MAI boundary tests use a synthetic adapter only. No endpoint, credentials,
+paid service, production recording, cloud queue or real provider was used.
+
 ## Milestone 1 local-core increment
 
 Acceptance criteria for this increment:

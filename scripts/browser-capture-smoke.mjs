@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -27,11 +28,25 @@ async function waitFor(fn, description, timeoutMs = 20_000) {
 
 async function run(browserPath) {
   const capture = await readFile(new URL('../apps/web/js/capture.js', import.meta.url));
+  const recordFirstSmoke = process.env.SILENT_RECORD_FIRST_SMOKE === '1';
   const whisperWorkerSmoke = process.env.SILENT_WHISPER_WORKER_SMOKE === '1';
   const appShellSmoke = process.env.SILENT_APP_SHELL_SMOKE === '1' || whisperWorkerSmoke;
   const storageSmoke = process.env.SILENT_STORAGE_WASM_SMOKE === '1' || appShellSmoke;
-  const appShell = appShellSmoke ? await readFile(new URL('../index.html', import.meta.url)) : null;
+  const appShell = appShellSmoke || recordFirstSmoke ? await readFile(new URL('../index.html', import.meta.url)) : null;
   const extraAssets = new Map();
+  async function addPackageFiles(directory, prefix) {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      const url = `${prefix}/${encodeURIComponent(entry.name)}`;
+      if (entry.isDirectory()) {
+        await addPackageFiles(path, url);
+      } else if (entry.isFile()) {
+        const type = entry.name.endsWith('.wasm') ? 'application/wasm'
+          : /\.(m?js)$/.test(entry.name) ? 'text/javascript' : 'application/octet-stream';
+        extraAssets.set(url, { content: await readFile(path), type });
+      }
+    }
+  }
   if (storageSmoke) {
     extraAssets.set('/storage-fixture.js', {
       content: await readFile(new URL('./browser-storage-fixture.mjs', import.meta.url)),
@@ -55,41 +70,28 @@ async function run(browserPath) {
       content: await readFile(new URL('../apps/web/js/transformers-host.js', import.meta.url)),
       type: 'text/javascript',
     });
-    async function addPackageFiles(directory, prefix) {
-      for (const entry of await readdir(directory, { withFileTypes: true })) {
-        const path = join(directory, entry.name);
-        const url = `${prefix}/${encodeURIComponent(entry.name)}`;
-        if (entry.isDirectory()) {
-          await addPackageFiles(path, url);
-        } else if (entry.isFile()) {
-          const type = entry.name.endsWith('.wasm') ? 'application/wasm'
-            : /\.(m?js)$/.test(entry.name) ? 'text/javascript' : 'application/octet-stream';
-          extraAssets.set(url, { content: await readFile(path), type });
-        }
-      }
-    }
     const packageDirectory = process.env.SILENT_WEB_PKG_DIR ||
       fileURLToPath(new URL('../crates/silent-web/pkg/', import.meta.url));
     await addPackageFiles(packageDirectory,
       '/crates/silent-web/pkg');
-    if (appShellSmoke) {
-      const root = fileURLToPath(new URL('../', import.meta.url));
-      for (const entry of await readdir(root, { withFileTypes: true })) {
-        if (entry.isFile() && /\.(m?js)$/.test(entry.name)) {
-          extraAssets.set(`/${encodeURIComponent(entry.name)}`, {
-            content: await readFile(join(root, entry.name)), type: 'text/javascript',
-          });
-        }
+  }
+  if (appShellSmoke || recordFirstSmoke) {
+    const root = fileURLToPath(new URL('../', import.meta.url));
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (entry.isFile() && /\.(m?js)$/.test(entry.name)) {
+        extraAssets.set(`/${encodeURIComponent(entry.name)}`, {
+          content: await readFile(join(root, entry.name)), type: 'text/javascript',
+        });
       }
-      await addPackageFiles(fileURLToPath(new URL('../apps/web/js/', import.meta.url)), '/apps/web/js');
     }
+    await addPackageFiles(fileURLToPath(new URL('../apps/web/js/', import.meta.url)), '/apps/web/js');
   }
   const profile = await mkdtemp(join(tmpdir(), 'silent-capture-smoke-'));
   const server = createServer((request, response) => {
     response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     response.setHeader('Content-Security-Policy',
-      "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob:");
+      "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob:; media-src 'self' blob:");
     if (request.url === '/') {
       response.writeHead(200, { 'Content-Type': 'text/html' });
       response.end(appShell || '<!doctype html><title>Capture smoke test</title>');
@@ -163,6 +165,16 @@ async function run(browserPath) {
         throw error;
       }
     }, 'capture test page load');
+
+    if (recordFirstSmoke) {
+      await waitFor(() => evaluate(connection,
+        "!document.getElementById('localRecordingStart').disabled"), 'local recorder readiness');
+      await evaluate(connection, `(async () => {
+        const { RecordingStore } = await import('./apps/web/js/recording-store.js');
+        window.syntheticRecordingStore = new RecordingStore();
+        await window.syntheticRecordingStore.open();
+      })()`);
+    }
 
     if (appShellSmoke) {
       await evaluate(connection, `(async () => {
@@ -258,6 +270,258 @@ async function run(browserPath) {
     assert.equal(second.trackState, 'ended');
     assert.equal(second.staleSamplesIgnored, true);
     console.log(JSON.stringify({ first, second }, null, 2));
+    if (recordFirstSmoke) {
+      connection.clearRequests();
+      await evaluate(connection, `(() => {
+        document.getElementById('meetingTitle').value = 'Synthetic local recording';
+        document.getElementById('localRecordingStart').click();
+      })()`);
+      await waitFor(() => evaluate(connection,
+        "document.getElementById('localRecordingStatus').dataset.active === 'true'"),
+      'local recording start');
+      await evaluate(connection, `(async () => {
+        if (!document.getElementById('startBtn').disabled || !window.recordFirstIsBusy()) {
+          throw new Error('Live transcription was not disabled during local recording');
+        }
+        await app.start();
+        if (!window.recordFirstIsBusy()) throw new Error('Local recording was interrupted by live start');
+      })()`);
+      await waitFor(async () => {
+        const records = await evaluate(connection,
+          "window.syntheticRecordingStore.list().then(rows => rows.map(row => ({ status: row.status, bytes: row.bytes })))");
+        return records.some(record => record.status === 'recording' && record.bytes > 0);
+      }, 'an incrementally saved audio chunk', 20_000);
+      const interim = await evaluate(connection, `(async () => {
+        const [record] = await window.syntheticRecordingStore.list();
+        if (!record || record.status !== 'recording' || !record.bytes) throw new Error('No incremental recording');
+        sessionStorage.setItem('syntheticLocalRecordingId', record.id);
+        document.getElementById('localRecordingStop').click();
+        return { bytes: record.bytes, mimeType: record.mimeType };
+      })()`);
+      await waitFor(async () => {
+        const record = await evaluate(connection,
+          "window.syntheticRecordingStore.get(sessionStorage.getItem('syntheticLocalRecordingId'))");
+        return record.status === 'complete';
+      }, 'local recording finalization', 20_000);
+      const completed = await evaluate(connection, `(async () => {
+        document.getElementById('localRecordingListToggle').click();
+        const record = await window.syntheticRecordingStore.get(sessionStorage.getItem('syntheticLocalRecordingId'));
+        const data = await window.syntheticRecordingStore.read(record.id);
+        if (!record.bytes || data.blob.size !== record.bytes || !record.mimeType) {
+          throw new Error('Saved synthetic audio or its actual MIME type is missing');
+        }
+        return { status: record.status, bytes: record.bytes, chunks: record.chunkCount, mimeType: record.mimeType };
+      })()`);
+      await waitFor(() => evaluate(connection,
+        "document.querySelectorAll('#localRecordingList .recording-item').length === 1"), 'local recording list');
+      await evaluate(connection, `(() => {
+        const buttons = [...document.querySelectorAll('#localRecordingList button')];
+        buttons.find(button => button.textContent === 'Review transcript and notes').click();
+        buttons.find(button => button.textContent === 'Play').click();
+      })()`);
+      await waitFor(() => evaluate(connection,
+        "document.querySelectorAll('#localRecordingList textarea').length === 2"), 'local review editor');
+      await evaluate(connection, `(() => {
+        const fields = document.querySelectorAll('#localRecordingList textarea');
+        fields[0].value = 'Speaker 1: Synthetic reviewed transcript';
+        fields[1].value = 'Synthetic reviewed notes';
+      })()`);
+      await waitFor(() => evaluate(connection,
+        "!!document.querySelector('#localRecordingList audio')"), 'local playback control');
+      await evaluate(connection, `(async () => {
+        const audio = document.querySelector('#localRecordingList audio');
+        await audio.play();
+        for (let attempt = 0; attempt < 50 && audio.currentTime <= 0; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        if (audio.currentTime <= 0) throw new Error('Synthetic local audio did not play: ' +
+          JSON.stringify({ duration: audio.duration, paused: audio.paused, ended: audio.ended,
+            readyState: audio.readyState, error: audio.error?.code }));
+        audio.pause();
+      })()`);
+      await evaluate(connection,
+        "[...document.querySelectorAll('#localRecordingList button')].find(button => button.textContent === 'Save review locally').click()");
+      await waitFor(async () => {
+        const review = await evaluate(connection,
+          "window.syntheticRecordingStore.get(sessionStorage.getItem('syntheticLocalRecordingId')).then(row => row.review)");
+        return review?.transcript === 'Speaker 1: Synthetic reviewed transcript' && review?.notes === 'Synthetic reviewed notes';
+      }, 'local review save');
+      await evaluate(connection, `(() => {
+        const fields = document.querySelectorAll('#localRecordingList .recording-review input');
+        fields[0].value = 'Speaker 1';
+        fields[1].value = 'Synthetic speaker';
+        [...document.querySelectorAll('#localRecordingList button')]
+          .find(button => button.textContent === 'Confirm speaker mapping').click();
+      })()`);
+      await waitFor(async () => {
+        const review = await evaluate(connection,
+          "window.syntheticRecordingStore.get(sessionStorage.getItem('syntheticLocalRecordingId')).then(row => row.review)");
+        return review?.speakerNames?.['Speaker 1'] === 'Synthetic speaker';
+      }, 'explicit speaker mapping');
+      await evaluate(connection,
+        "[...document.querySelectorAll('#localRecordingList button')].find(button => button.textContent === 'Preview mapped transcript').click()");
+      await waitFor(() => evaluate(connection,
+        "document.querySelector('#localRecordingList pre')?.textContent === 'Synthetic speaker: Synthetic reviewed transcript'"),
+      'mapped transcript preview');
+      const expectedExport = await evaluate(connection, `(async () => {
+        const id = sessionStorage.getItem('syntheticLocalRecordingId');
+        const { record, blob } = await window.syntheticRecordingStore.read(id);
+        const type = (record.mimeType || '').toLowerCase();
+        const extension = type.startsWith('audio/mpeg') || type.startsWith('audio/mp3') ? 'mp3'
+          : type.startsWith('audio/webm') ? 'webm' : type.startsWith('audio/ogg') ? 'ogg'
+          : type.startsWith('audio/mp4') ? 'm4a' : 'bin';
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+        return { filename: 'recording-' + id.slice(0, 12) + '.' + extension, bytes: blob.size,
+          sha256: Array.from(digest, value => value.toString(16).padStart(2, '0')).join('') };
+      })()`);
+      const downloadDirectory = join(profile, 'synthetic-downloads');
+      await mkdir(downloadDirectory);
+      await connection.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDirectory });
+      await evaluate(connection,
+        "[...document.querySelectorAll('#localRecordingList button')].find(button => button.textContent === 'Download audio').click()");
+      const downloaded = await waitFor(async () => {
+        try { return await readFile(join(downloadDirectory, expectedExport.filename)); }
+        catch (error) {
+          if (error.code === 'ENOENT' || error.code === 'EBUSY') return null;
+          throw error;
+        }
+      }, 'synthetic audio download');
+      assert.equal(downloaded.length, completed.bytes);
+      assert.equal(createHash('sha256').update(downloaded).digest('hex'), expectedExport.sha256);
+      const exportData = { filename: expectedExport.filename, bytes: downloaded.length, verified: true };
+      await evaluate(connection,
+        "[...document.querySelectorAll('#localRecordingList button')].find(button => button.textContent === 'Download reviewed text').click()");
+      const reviewName = expectedExport.filename.replace(/^recording-/, 'review-').replace(/\.[^.]+$/, '.md');
+      const downloadedReview = await waitFor(async () => {
+        try { return await readFile(join(downloadDirectory, reviewName), 'utf8'); }
+        catch (error) {
+          if (error.code === 'ENOENT' || error.code === 'EBUSY') return null;
+          throw error;
+        }
+      }, 'synthetic review download');
+      assert.match(downloadedReview, /Synthetic speaker: Synthetic reviewed transcript/);
+      const externalRequests = connection.requests().filter(request =>
+        !request.startsWith(url) && !request.startsWith('blob:') && !request.startsWith('data:'));
+      assert.deepEqual(externalRequests, [], 'Local recording initiated an external network request');
+      console.log(JSON.stringify({ localRecording: { interim, completed, exportData, localReview: true, externalRequests: 0 } }, null, 2));
+
+      await evaluate(connection, `(() => {
+        document.getElementById('meetingTitle').value = 'Synthetic interrupted recording';
+        document.getElementById('localRecordingStart').click();
+      })()`);
+      await waitFor(() => evaluate(connection,
+        "document.getElementById('localRecordingStatus').dataset.active === 'true'"),
+      'second local recording start');
+      await waitFor(async () => {
+        const record = await evaluate(connection,
+          "window.syntheticRecordingStore.list().then(rows => rows.find(row => row.title === 'Synthetic interrupted recording'))");
+        return record?.status === 'recording' && record.bytes > 0;
+      }, 'interrupted recording checkpoint', 20_000);
+      await evaluate(connection, `(async () => {
+        const record = (await window.syntheticRecordingStore.list())
+          .find(row => row.title === 'Synthetic interrupted recording');
+        sessionStorage.setItem('syntheticInterruptedRecordingId', record.id);
+      })()`);
+      assert.deepEqual(connection.requests().filter(request =>
+        !request.startsWith(url) && !request.startsWith('blob:') && !request.startsWith('data:')),
+      [], 'Local recording initiated an external network request');
+      await connection.send('Network.emulateNetworkConditions', {
+        offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+      });
+      await connection.send('Page.enable');
+      await connection.send('Page.reload');
+      await delay(500);
+      if (connection.dialogOpen()) {
+        await connection.send('Page.handleJavaScriptDialog', { accept: true });
+      }
+      await waitFor(async () => {
+        try {
+          return await evaluate(connection,
+            "document.readyState === 'complete' && !document.getElementById('localRecordingStart').disabled");
+        } catch (error) {
+          if (/execution context/i.test(error.message)) return false;
+          throw error;
+        }
+      }, 'local recording page reload');
+      const recovered = await evaluate(connection, `(async () => {
+        const { RecordingStore } = await import('./apps/web/js/recording-store.js');
+        window.syntheticRecordingStore = new RecordingStore();
+        const id = sessionStorage.getItem('syntheticLocalRecordingId');
+        const record = await window.syntheticRecordingStore.get(id);
+        const interrupted = await window.syntheticRecordingStore.get(
+          sessionStorage.getItem('syntheticInterruptedRecordingId'));
+        if (record.review?.transcript !== 'Speaker 1: Synthetic reviewed transcript' ||
+          record.review?.speakerNames?.['Speaker 1'] !== 'Synthetic speaker' ||
+          record.review?.notes !== 'Synthetic reviewed notes' || !(await window.syntheticRecordingStore.read(id)).blob.size) {
+          throw new Error('Recording or local review did not survive reload');
+        }
+        if (interrupted.status !== 'recording' || interrupted.bytes <= 0 ||
+          !(await window.syntheticRecordingStore.read(interrupted.id)).blob.size) {
+          throw new Error('Interrupted recording checkpoint was not recoverable');
+        }
+        document.getElementById('localRecordingListToggle').click();
+        return { status: record.status, bytes: record.bytes, reviewPersisted: true,
+          interruptedBytes: interrupted.bytes, interruptedStatus: interrupted.status };
+      })()`);
+      await waitFor(() => evaluate(connection,
+        "document.querySelectorAll('#localRecordingList .recording-item').length === 2"), 'recovered recording list');
+      const interruptedExport = await evaluate(connection, `(async () => {
+        const id = sessionStorage.getItem('syntheticInterruptedRecordingId');
+        const { record, blob } = await window.syntheticRecordingStore.read(id);
+        const type = (record.mimeType || '').toLowerCase();
+        const extension = type.startsWith('audio/mpeg') || type.startsWith('audio/mp3') ? 'mp3'
+          : type.startsWith('audio/webm') ? 'webm' : type.startsWith('audio/ogg') ? 'ogg'
+          : type.startsWith('audio/mp4') ? 'm4a' : 'bin';
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+        return { filename: 'recording-' + id.slice(0, 12) + '.' + extension, bytes: blob.size,
+          sha256: Array.from(digest, value => value.toString(16).padStart(2, '0')).join('') };
+      })()`);
+      await evaluate(connection, `(() => {
+        const item = [...document.querySelectorAll('#localRecordingList .recording-item')]
+          .find(row => row.querySelector('strong').textContent === 'Synthetic interrupted recording');
+        [...item.querySelectorAll('button')].find(button => button.textContent === 'Download audio').click();
+      })()`);
+      const interruptedDownload = await waitFor(async () => {
+        try { return await readFile(join(downloadDirectory, interruptedExport.filename)); }
+        catch (error) {
+          if (error.code === 'ENOENT' || error.code === 'EBUSY') return null;
+          throw error;
+        }
+      }, 'interrupted audio download');
+      assert.equal(interruptedDownload.length, interruptedExport.bytes);
+      assert.equal(createHash('sha256').update(interruptedDownload).digest('hex'), interruptedExport.sha256);
+      await evaluate(connection, `(() => {
+        const item = [...document.querySelectorAll('#localRecordingList .recording-item')]
+          .find(row => row.querySelector('strong').textContent === 'Synthetic local recording');
+        [...item.querySelectorAll('button')].find(button => button.textContent === 'Review transcript and notes').click();
+      })()`);
+      await waitFor(() => evaluate(connection,
+        "[...document.querySelectorAll('#localRecordingList button')].some(button => button.textContent === 'Remove Speaker 1 mapping')"),
+      'recovered speaker mapping');
+      await evaluate(connection,
+        "[...document.querySelectorAll('#localRecordingList button')].find(button => button.textContent === 'Remove Speaker 1 mapping').click()");
+      await waitFor(async () => {
+        const record = await evaluate(connection,
+          "window.syntheticRecordingStore.get(sessionStorage.getItem('syntheticLocalRecordingId'))");
+        return !Object.hasOwn(record.review?.speakerNames || {}, 'Speaker 1');
+      }, 'speaker mapping removal');
+      await evaluate(connection, `(() => {
+        window.confirm = () => true;
+        [...document.querySelectorAll('#localRecordingList .recording-item')]
+          .find(item => item.querySelector('strong').textContent === 'Synthetic local recording')
+          .querySelector('.recording-actions button:last-child').click();
+      })()`);
+      await waitFor(async () => (await evaluate(connection,
+        "window.syntheticRecordingStore.list().then(rows => rows.length)")) === 1, 'local recording deletion');
+      await waitFor(() => evaluate(connection,
+        "document.querySelectorAll('#localRecordingList .recording-item').length === 1"), 'remaining recovery item');
+      await evaluate(connection,
+        "document.querySelector('#localRecordingList .recording-actions button:last-child').click()");
+      await waitFor(async () => (await evaluate(connection,
+        "window.syntheticRecordingStore.list().then(rows => rows.length)")) === 0, 'interrupted recording deletion');
+      console.log(JSON.stringify({ recovered, deleted: true }, null, 2));
+      console.log('Local record-first smoke passed with browser-generated synthetic audio and no cloud provider.');
+    }
     if (appShellSmoke) {
       const appRun = await evaluate(connection, `(async () => {
         if (navigator.onLine) throw new Error('Offline simulation not active');
@@ -265,6 +529,8 @@ async function run(browserPath) {
         document.getElementById('meetingTitle').value = 'Synthetic offline session';
         await app.start();
         if (!app.meetingId || !app.tm?.isRecording) throw new Error('App recording did not start');
+        document.getElementById('localRecordingStart').click();
+        if (window.recordFirstIsBusy()) throw new Error('Local recording started during live transcription');
         sessionStorage.setItem('syntheticSmokeFirstMeeting', String(app.meetingId));
         const track = app.tm.mediaStream.getAudioTracks()[0];
         await new Promise((resolve, reject) => {
@@ -471,8 +737,14 @@ async function connect(url) {
   });
   let nextId = 0;
   const pending = new Map();
+  const requests = [];
+  let dialog = false;
   socket.addEventListener('message', event => {
     const message = JSON.parse(event.data);
+    if (message.method === 'Network.requestWillBeSent') requests.push(message.params.request.url);
+    if (message.method === 'Network.webSocketCreated') requests.push(message.params.url);
+    if (message.method === 'Page.javascriptDialogOpening') dialog = true;
+    if (message.method === 'Page.javascriptDialogClosed') dialog = false;
     const entry = pending.get(message.id);
     if (!entry) return;
     pending.delete(message.id);
@@ -488,6 +760,9 @@ async function connect(url) {
     pending.clear();
   });
   return {
+    requests() { return requests.slice(); },
+    clearRequests() { requests.length = 0; },
+    dialogOpen() { return dialog; },
     send(method, params = {}) {
       const id = ++nextId;
       return new Promise((resolve, reject) => {

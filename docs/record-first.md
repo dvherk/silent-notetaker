@@ -35,23 +35,52 @@ remain independent.
 
 ## MAI-Transcribe-2 target — not configured
 
-No cloud endpoint, credentials, region, confirmed price, conversion, upload
-queue or transcription service is configured. Automatic upload is off, and the
-current UI sends no recording or review text to a cloud transcription service.
-The experimental `MaiTranscriptionBoundary` is not wired to the UI; its tests use
-an injected synthetic adapter. Consent in that boundary is in memory only, not a
-production consent or durable queue. No OneNote, Dynamics or other external
-save/share action is implemented by this flow.
+No cloud endpoint, credentials, region, confirmed price or transcription
+service is configured. Automatic upload is off, and the current UI sends no
+recording or review text to a cloud transcription service. The experimental
+`MaiTranscriptionBoundary` and `DurableTranscriptionQueue` are not wired to the
+UI; their tests use an injected synthetic adapter. The queue persists consent
+and local job intent, but has no dispatcher and never sends audio. No OneNote,
+Dynamics or other external save/share action is implemented by this flow.
 
 The target is mono MP3 at 64 kbps. Native MP3 support is not assumed; the
-tested Edge environment recorded WebM/Opus instead. There is no MP3 converter,
-and WebM/Opus recordings are not relabeled or sent as MP3. Before any real
-upload, a deployment needs a locally verified converter or encoder, an approved
+tested Edge environment recorded WebM/Opus instead. Browser-side MP3 conversion
+is not implemented; WebM/Opus recordings are not relabeled or sent as MP3.
+An optional separate desktop helper is described below. Before any real
+upload, a deployment needs a suitable conversion workflow, an approved
 Speech resource and authentication, a disclosed destination/region, retention
-and price, explicit revocable consent, a durable offline queue, and verified
-retry/idempotency and input limits. The selected MAI-specific diarization
+and price, a user-facing revocable consent flow, an integrated queue dispatcher
+and recovery, and verified retry/idempotency and input limits. The selected MAI-specific diarization
 duration limit has not been established. Do not silently split recordings or
 assume speaker labels match across separate requests.
+
+## Optional desktop MP3 conversion
+
+After downloading a completed WebM recording, an operator with Python and a
+trusted local FFmpeg build containing `libmp3lame` can create a **new** file:
+
+```powershell
+python scripts\convert-recording.py "recording.webm" "recording.mp3"
+```
+
+The helper runs the locally installed `ffmpeg`, restricts FFmpeg protocols to
+local files/pipes, requests mono constant 64 kbps MP3, checks every output frame
+and decodes the result before publishing it. It refuses to overwrite an existing
+destination and leaves the original unchanged. It requires a filesystem that
+supports creating a hard link in the output directory; conversion errors are
+reported and the original remains available. Use a private, trusted directory.
+The helper does not upload data and is not integrated into the browser or a
+mobile background workflow. It cannot guarantee that an already interrupted
+source contains all of the original audio.
+
+FFmpeg is not bundled or installed by this repository. Operators must supply and
+assess their own trusted build and its licenses. Browser encoder candidates
+investigated so far use LGPL-licensed [LAME](https://lame.sourceforge.io/license.txt)
+or [Shine](https://github.com/toots/shine/blob/main/COPYING) despite some MIT
+wrapper labels. For example, the
+[wasm-media-encoders source](https://github.com/arseneyr/wasm-media-encoders/blob/master/.gitmodules)
+includes LAME as a submodule. Distributing an encoder requires a licensing
+decision and appropriate compliance review.
 
 Microsoft documents [MAI-Transcribe-2](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe)
 through Speech fast transcription using `enhancedMode.enabled=true`,

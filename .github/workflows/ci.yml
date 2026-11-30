@@ -56,6 +56,8 @@ jobs:
           node-version: "24"
       - name: Run JavaScript tests
         run: node --test tests/*.test.mjs .evals/MeetingNotesQuality/score-output.test.mjs .rubrics/CanonicalMeetingNotes/verifiers/held-out.test.mjs
+      - name: Test optional local MP3 conversion
+        run: python3 -m unittest discover -s tests -p test_convert_recording.py -v
       - name: Exercise capture with a synthetic microphone
         env:
           SILENT_BROWSER_BIN: /usr/bin/google-chrome
@@ -64,7 +66,13 @@ jobs:
         env:
           SILENT_BROWSER_BIN: /usr/bin/google-chrome
           SILENT_RECORD_FIRST_SMOKE: "1"
-        run: node scripts/browser-capture-smoke.mjs
+        run: |
+          if command -v ffmpeg >/dev/null; then
+            export SILENT_RECORD_CONVERT_SMOKE=1
+          else
+            echo "::warning::ffmpeg unavailable; browser-generated MP3 conversion was not tested."
+          fi
+          node scripts/browser-capture-smoke.mjs
 
   server-validation:
     name: "Standalone server tests and advisory scan"

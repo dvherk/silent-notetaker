@@ -12,7 +12,7 @@ mapping, reloads during a second recording and exports its committed incomplete
 audio, then deletes the test records. It observes no external network requests
 during recording. Edge recorded `audio/webm;codecs=opus`; this is not evidence
 of native MP3, real microphone, Android/iOS, or cold-offline support.
-The local JavaScript suite passed 93 tests, including synthetic format fallback,
+The local JavaScript suite passed 97 tests, including synthetic format fallback,
 interruption, consent and speaker-mapping cases.
 [Hosted run 46469237291](https://github.com/dvherk/silent-notetaker/actions/runs/46469237291)
 passed all jobs for commit `68008cf`, including the record-first browser smoke
@@ -25,7 +25,20 @@ node scripts\browser-capture-smoke.mjs
 ```
 
 The MAI boundary tests use a synthetic adapter only. No endpoint, credentials,
-paid service, production recording, cloud queue or real provider was used.
+paid service, production recording, cloud dispatcher or real provider was used.
+
+The durable queue is currently **local intent only** and has no dispatcher.
+Synthetic browser tests exercise consent persistence, automatic opt-in checks,
+revocation racing with queueing, paused jobs after reload, job deletion with its
+recording, and an IndexedDB v1-to-v2 upgrade retaining existing audio and review.
+No provider request is made.
+
+The optional desktop conversion helper was tested against both a synthetic
+FFmpeg-generated WebM/Opus file and the synthetic Edge MediaRecorder download.
+It checked the converted MP3 frames for mono and 64 kbps, decoded the result,
+and verified the original bytes were unchanged. On the local Windows account,
+the symlink-output test was skipped because symlink creation requires a privilege.
+FFmpeg is supplied separately and is not included in the repository.
 
 ## Milestone 1 local-core increment
 

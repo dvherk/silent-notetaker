@@ -1,7 +1,7 @@
 import { validateSpeakerName } from './speaker-review.js';
 
 const DB_NAME = 'SilentNotetakerRecordings';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 function requestResult(request) {
   return new Promise((resolve, reject) => {
@@ -37,6 +37,14 @@ export class RecordingStore {
         if (!db.objectStoreNames.contains('chunks')) {
           const chunks = db.createObjectStore('chunks', { keyPath: ['recordingId', 'sequence'] });
           chunks.createIndex('recordingId', 'recordingId');
+        }
+        if (!db.objectStoreNames.contains('cloudConsent')) {
+          db.createObjectStore('cloudConsent', { keyPath: 'providerId' });
+        }
+        if (!db.objectStoreNames.contains('cloudJobs')) {
+          const jobs = db.createObjectStore('cloudJobs', { keyPath: ['recordingId', 'providerId'] });
+          jobs.createIndex('recordingId', 'recordingId');
+          jobs.createIndex('providerId', 'providerId');
         }
       };
       request.onerror = () => reject(request.error || new Error('Could not open recording storage'));
@@ -194,15 +202,134 @@ export class RecordingStore {
     return { record, blob };
   }
 
+  async saveCloudConsent(consent) {
+    if (!consent || typeof consent.providerId !== 'string' || !consent.providerId ||
+        typeof consent.disclosure !== 'string' || !consent.disclosure ||
+        consent.confirmed !== true || typeof consent.automatic !== 'boolean' ||
+        !Number.isFinite(consent.acceptedAt)) {
+      throw new TypeError('A complete provider-specific consent record is required');
+    }
+    const db = await this.open();
+    const tx = db.transaction(['cloudConsent', 'cloudJobs'], 'readwrite');
+    const done = transactionDone(tx);
+    tx.objectStore('cloudConsent').put(consent);
+    const request = tx.objectStore('cloudJobs').index('providerId').openCursor(consent.providerId);
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const job = cursor.value;
+      if ((job.status === 'awaiting-conversion' || job.status === 'awaiting-validation') &&
+          (job.disclosure !== consent.disclosure || (job.automatic && !consent.automatic))) {
+        cursor.update({ ...job, status: 'paused', reason: 'Consent changed' });
+      }
+      cursor.continue();
+    };
+    await done;
+  }
+
+  async getCloudConsent(providerId) {
+    const db = await this.open();
+    const tx = db.transaction('cloudConsent', 'readonly');
+    const done = transactionDone(tx);
+    const [consent] = await Promise.all([
+      requestResult(tx.objectStore('cloudConsent').get(providerId)), done,
+    ]);
+    return consent || null;
+  }
+
+  async revokeCloudConsent(providerId) {
+    const db = await this.open();
+    const tx = db.transaction(['cloudConsent', 'cloudJobs'], 'readwrite');
+    const done = transactionDone(tx);
+    tx.objectStore('cloudConsent').delete(providerId);
+    const cursorRequest = tx.objectStore('cloudJobs').index('providerId').openCursor(providerId);
+    cursorRequest.onsuccess = () => {
+      const cursor = cursorRequest.result;
+      if (!cursor) return;
+      const job = cursor.value;
+      if (job.status === 'awaiting-conversion' || job.status === 'awaiting-validation') {
+        cursor.update({ ...job, status: 'paused', reason: 'Consent revoked' });
+      }
+      cursor.continue();
+    };
+    await done;
+  }
+
+  async queueCloudJob(recordingId, { providerId, disclosure, automatic, confirmed, resume, maxBytes, maxDurationMs }) {
+    if (typeof recordingId !== 'string' || !recordingId || typeof providerId !== 'string' || !providerId ||
+        typeof disclosure !== 'string' || !disclosure || typeof automatic !== 'boolean' ||
+        typeof resume !== 'boolean' || ((!automatic || resume) && confirmed !== true) ||
+        !Number.isFinite(maxBytes) || maxBytes <= 0 ||
+        !Number.isFinite(maxDurationMs) || maxDurationMs <= 0) {
+      throw new TypeError('A complete queue request is required');
+    }
+    const db = await this.open();
+    const tx = db.transaction(['recordings', 'cloudConsent', 'cloudJobs'], 'readwrite');
+    const done = transactionDone(tx);
+    const recordingRequest = tx.objectStore('recordings').get(recordingId);
+    const consentRequest = tx.objectStore('cloudConsent').get(providerId);
+    const jobs = tx.objectStore('cloudJobs');
+    const jobRequest = jobs.get([recordingId, providerId]);
+    let remaining = 3;
+    let failure;
+    const decide = () => {
+      if (--remaining) return;
+      const record = recordingRequest.result;
+      const consent = consentRequest.result;
+      const previous = jobRequest.result;
+      if (!record || record.status !== 'complete' || !Number.isFinite(record.bytes) || record.bytes <= 0 ||
+          record.bytes >= maxBytes || !Number.isFinite(record.durationMs) || record.durationMs < 0 ||
+          record.durationMs >= maxDurationMs) {
+        failure = 'A complete recording within verified provider limits is required';
+      } else if (!consent || consent.confirmed !== true || !Number.isFinite(consent.acceptedAt) ||
+                 consent.disclosure !== disclosure || (automatic && !consent.automatic)) {
+        failure = 'Current provider-specific consent is required';
+      } else if (previous && (!resume || previous.status !== 'paused')) {
+        failure = 'An existing job requires explicit review';
+      }
+      if (failure) { tx.abort(); return; }
+      const mimeType = (record.mimeType || '').toLowerCase();
+      const mp3 = mimeType.startsWith('audio/mpeg') || mimeType.startsWith('audio/mp3');
+      jobs.put({
+        recordingId, providerId, disclosure, automatic,
+        status: mp3 ? 'awaiting-validation' : 'awaiting-conversion',
+        reason: mp3 ? 'MP3 format and provider limits need validation' : 'Local MP3 conversion is not configured',
+        queuedAt: Date.now(),
+      });
+    };
+    recordingRequest.onsuccess = decide;
+    consentRequest.onsuccess = decide;
+    jobRequest.onsuccess = decide;
+    try { await done; } catch (error) {
+      if (failure) throw new Error(failure);
+      throw error;
+    }
+  }
+
+  async listCloudJobs() {
+    const db = await this.open();
+    const tx = db.transaction('cloudJobs', 'readonly');
+    const done = transactionDone(tx);
+    const [jobs] = await Promise.all([requestResult(tx.objectStore('cloudJobs').getAll()), done]);
+    return jobs;
+  }
+
   async remove(id) {
     const db = await this.open();
-    const tx = db.transaction(['recordings', 'chunks'], 'readwrite');
+    const tx = db.transaction(['recordings', 'chunks', 'cloudJobs'], 'readwrite');
     const done = transactionDone(tx);
     const chunks = tx.objectStore('chunks').index('recordingId').openKeyCursor(id);
     chunks.onsuccess = () => {
       const cursor = chunks.result;
       if (!cursor) return;
       tx.objectStore('chunks').delete(cursor.primaryKey);
+      cursor.continue();
+    };
+    const jobs = tx.objectStore('cloudJobs').index('recordingId').openKeyCursor(id);
+    jobs.onsuccess = () => {
+      const cursor = jobs.result;
+      if (!cursor) return;
+      tx.objectStore('cloudJobs').delete(cursor.primaryKey);
       cursor.continue();
     };
     tx.objectStore('recordings').delete(id);

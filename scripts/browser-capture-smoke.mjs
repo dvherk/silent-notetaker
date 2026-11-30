@@ -171,7 +171,9 @@ async function run(browserPath) {
         "!document.getElementById('localRecordingStart').disabled"), 'local recorder readiness');
       await evaluate(connection, `(async () => {
         const { RecordingStore } = await import('./apps/web/js/recording-store.js');
+        const { DurableTranscriptionQueue } = await import('./apps/web/js/transcription-queue.js');
         window.syntheticRecordingStore = new RecordingStore();
+        window.SyntheticTranscriptionQueue = DurableTranscriptionQueue;
         await window.syntheticRecordingStore.open();
       })()`);
     }
@@ -389,6 +391,21 @@ async function run(browserPath) {
       assert.equal(downloaded.length, completed.bytes);
       assert.equal(createHash('sha256').update(downloaded).digest('hex'), expectedExport.sha256);
       const exportData = { filename: expectedExport.filename, bytes: downloaded.length, verified: true };
+      if (process.env.SILENT_RECORD_CONVERT_SMOKE === '1') {
+        if (!completed.mimeType.startsWith('audio/webm')) {
+          throw new Error('Synthetic conversion test requires a browser-generated WebM recording');
+        }
+        const source = join(downloadDirectory, expectedExport.filename);
+        const output = join(downloadDirectory, 'synthetic-converted.mp3');
+        execFileSync(process.platform === 'win32' ? 'python' : 'python3', [
+          fileURLToPath(new URL('./convert-recording.py', import.meta.url)), source, output,
+        ], { timeout: 120_000, stdio: 'pipe' });
+        const converted = await readFile(output);
+        assert.ok(converted.length > 0);
+        assert.equal(createHash('sha256').update(await readFile(source)).digest('hex'), expectedExport.sha256);
+        exportData.mp3Bytes = converted.length;
+        exportData.sourcePreserved = true;
+      }
       await evaluate(connection,
         "[...document.querySelectorAll('#localRecordingList button')].find(button => button.textContent === 'Download reviewed text').click()");
       const reviewName = expectedExport.filename.replace(/^recording-/, 'review-').replace(/\.[^.]+$/, '.md');
@@ -400,10 +417,60 @@ async function run(browserPath) {
         }
       }, 'synthetic review download');
       assert.match(downloadedReview, /Synthetic speaker: Synthetic reviewed transcript/);
+      const queueResult = await evaluate(connection, `(async () => {
+        const id = sessionStorage.getItem('syntheticLocalRecordingId');
+        let transmissions = 0;
+        const adapter = {
+          disclosure: {
+            id: 'synthetic-provider', revision: '1', service: 'Synthetic service',
+            destination: 'https://example.test/speech', region: 'synthetic',
+            dataSent: 'synthetic audio', retention: 'synthetic only', cost: 'synthetic only',
+            maxDiarizationDurationMs: 600000, idempotentSubmission: true,
+          },
+          async inspectAudio() { throw new Error('Queue must not inspect audio'); },
+          async transcribe() { transmissions++; throw new Error('Queue must not transmit'); },
+        };
+        const queue = new window.SyntheticTranscriptionQueue({ store: window.syntheticRecordingStore, adapter });
+        const expectFailure = async (action, label) => {
+          let failed = false;
+          try { await action(); } catch { failed = true; }
+          if (!failed) throw new Error(label + ' unexpectedly succeeded');
+        };
+        await expectFailure(() => queue.enqueue(id, { automatic: true }), 'Unconsented queue');
+        await queue.approve({ confirmed: true, automatic: false });
+        await expectFailure(() => queue.enqueue(id, { automatic: true }), 'Unapproved automatic queue');
+        await queue.enqueue(id, { confirmed: true });
+        let [job] = await window.syntheticRecordingStore.listCloudJobs();
+        if (job?.status !== 'awaiting-conversion') throw new Error('WebM job did not wait for conversion');
+        await queue.revoke();
+        [job] = await window.syntheticRecordingStore.listCloudJobs();
+        if (job?.status !== 'paused') throw new Error('Revocation did not pause the queued job');
+        await queue.approve({ confirmed: true, automatic: true });
+        await queue.enqueue(id, { automatic: true, resume: true, confirmed: true });
+        adapter.disclosure.cost = 'synthetic updated';
+        await queue.approve({ confirmed: true, automatic: true });
+        [job] = await window.syntheticRecordingStore.listCloudJobs();
+        if (job?.status !== 'paused') throw new Error('Changed provider terms did not pause the job');
+        await queue.enqueue(id, { automatic: true, resume: true, confirmed: true });
+        await Promise.allSettled([
+          queue.revoke(),
+          queue.enqueue(id, { automatic: true, resume: true, confirmed: true }),
+        ]);
+        [job] = await window.syntheticRecordingStore.listCloudJobs();
+        if (await window.syntheticRecordingStore.getCloudConsent('synthetic-provider') ||
+          job?.status !== 'paused' || transmissions !== 0) {
+          throw new Error('Concurrent revocation left an active job or transmitted data');
+        }
+        await queue.approve({ confirmed: true, automatic: true });
+        return { status: job.status, transmissions, consentPersisted: true };
+      })()`);
+      assert.deepEqual(queueResult, { status: 'paused', transmissions: 0, consentPersisted: true });
       const externalRequests = connection.requests().filter(request =>
         !request.startsWith(url) && !request.startsWith('blob:') && !request.startsWith('data:'));
       assert.deepEqual(externalRequests, [], 'Local recording initiated an external network request');
-      console.log(JSON.stringify({ localRecording: { interim, completed, exportData, localReview: true, externalRequests: 0 } }, null, 2));
+      console.log(JSON.stringify({ localRecording: {
+        interim, completed, exportData, localReview: true, queue: queueResult, externalRequests: 0,
+      } }, null, 2));
 
       await evaluate(connection, `(() => {
         document.getElementById('meetingTitle').value = 'Synthetic interrupted recording';
@@ -450,10 +517,32 @@ async function run(browserPath) {
         const record = await window.syntheticRecordingStore.get(id);
         const interrupted = await window.syntheticRecordingStore.get(
           sessionStorage.getItem('syntheticInterruptedRecordingId'));
+        const jobs = await window.syntheticRecordingStore.listCloudJobs();
+        const consent = await window.syntheticRecordingStore.getCloudConsent('synthetic-provider');
         if (record.review?.transcript !== 'Speaker 1: Synthetic reviewed transcript' ||
           record.review?.speakerNames?.['Speaker 1'] !== 'Synthetic speaker' ||
-          record.review?.notes !== 'Synthetic reviewed notes' || !(await window.syntheticRecordingStore.read(id)).blob.size) {
+          record.review?.notes !== 'Synthetic reviewed notes' || !(await window.syntheticRecordingStore.read(id)).blob.size ||
+          jobs.length !== 1 || jobs[0].status !== 'paused' || consent?.automatic !== true) {
           throw new Error('Recording or local review did not survive reload');
+        }
+        const { DurableTranscriptionQueue } = await import('./apps/web/js/transcription-queue.js');
+        const adapter = {
+          disclosure: { id: 'synthetic-provider', revision: '1', service: 'Synthetic service',
+            destination: 'https://example.test/speech', region: 'synthetic',
+            dataSent: 'synthetic audio', retention: 'synthetic only', cost: 'synthetic updated',
+            maxDiarizationDurationMs: 600000, idempotentSubmission: true },
+          async inspectAudio() { throw new Error('Queue must not inspect audio'); },
+          async transcribe() { throw new Error('Queue must not transmit'); },
+        };
+        const queue = new DurableTranscriptionQueue({ store: window.syntheticRecordingStore, adapter });
+        await queue.enqueue(id, { automatic: true, resume: true, confirmed: true });
+        if ((await window.syntheticRecordingStore.listCloudJobs())[0].status !== 'awaiting-conversion') {
+          throw new Error('Explicit queue resume failed after reload');
+        }
+        await queue.revoke();
+        if ((await window.syntheticRecordingStore.listCloudJobs())[0].status !== 'paused' ||
+          await window.syntheticRecordingStore.getCloudConsent('synthetic-provider')) {
+          throw new Error('Consent revocation did not persist');
         }
         if (interrupted.status !== 'recording' || interrupted.bytes <= 0 ||
           !(await window.syntheticRecordingStore.read(interrupted.id)).blob.size) {
@@ -513,13 +602,48 @@ async function run(browserPath) {
       })()`);
       await waitFor(async () => (await evaluate(connection,
         "window.syntheticRecordingStore.list().then(rows => rows.length)")) === 1, 'local recording deletion');
+      assert.equal(await evaluate(connection,
+        "window.syntheticRecordingStore.listCloudJobs().then(rows => rows.length)"), 0);
       await waitFor(() => evaluate(connection,
         "document.querySelectorAll('#localRecordingList .recording-item').length === 1"), 'remaining recovery item');
       await evaluate(connection,
         "document.querySelector('#localRecordingList .recording-actions button:last-child').click()");
       await waitFor(async () => (await evaluate(connection,
         "window.syntheticRecordingStore.list().then(rows => rows.length)")) === 0, 'interrupted recording deletion');
-      console.log(JSON.stringify({ recovered, deleted: true }, null, 2));
+      const upgrade = await evaluate(connection, `(async () => {
+        (await window.syntheticRecordingStore.open()).close();
+        await new Promise((resolve, reject) => {
+          const request = indexedDB.deleteDatabase('SilentNotetakerRecordings');
+          request.onsuccess = resolve;
+          request.onerror = () => reject(request.error);
+          request.onblocked = () => reject(new Error('Synthetic database deletion blocked'));
+        });
+        await new Promise((resolve, reject) => {
+          const request = indexedDB.open('SilentNotetakerRecordings', 1);
+          request.onupgradeneeded = () => {
+            const db = request.result;
+            const records = db.createObjectStore('recordings', { keyPath: 'id' });
+            const chunks = db.createObjectStore('chunks', { keyPath: ['recordingId', 'sequence'] });
+            chunks.createIndex('recordingId', 'recordingId');
+            records.add({ id: 'synthetic-v1', title: 'Synthetic v1', status: 'complete',
+              bytes: 9, chunkCount: 1, mimeType: 'audio/webm', durationMs: 100,
+              startedAt: 1, review: { transcript: 'Synthetic old review', notes: '' } });
+            chunks.add({ recordingId: 'synthetic-v1', sequence: 0, blob: new Blob(['old audio']) });
+          };
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => { request.result.close(); resolve(); };
+        });
+        const { RecordingStore } = await import('./apps/web/js/recording-store.js');
+        const store = new RecordingStore();
+        const { record, blob } = await store.read('synthetic-v1');
+        if (record.review.transcript !== 'Synthetic old review' || await blob.text() !== 'old audio' ||
+          (await store.listCloudJobs()).length !== 0) {
+          throw new Error('Version-one recording was not preserved during queue schema upgrade');
+        }
+        await store.remove(record.id);
+        return { versionOneRecordingPreserved: true };
+      })()`);
+      console.log(JSON.stringify({ recovered, deleted: true, upgrade }, null, 2));
       console.log('Local record-first smoke passed with browser-generated synthetic audio and no cloud provider.');
     }
     if (appShellSmoke) {

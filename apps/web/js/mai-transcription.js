@@ -1,7 +1,7 @@
 // No provider is configured by the application. An adapter must be supplied by
 // a future deployment after its endpoint, limits, authentication and terms are reviewed.
-const FAST_API_MAX_BYTES = 250_000_000;
-const FAST_API_MAX_DURATION_MS = 2 * 60 * 60 * 1000;
+export const FAST_API_MAX_BYTES = 250_000_000;
+export const FAST_API_MAX_DURATION_MS = 2 * 60 * 60 * 1000;
 
 function descriptor(adapter) {
   if (!adapter || typeof adapter.transcribe !== 'function' || typeof adapter.inspectAudio !== 'function') {

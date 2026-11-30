@@ -7,8 +7,10 @@ playback, audio export, local review and explicit per-recording speaker-name
 mapping. Browser storage is unencrypted and may be evicted; interrupted audio
 may be incomplete or unplayable. Native MP3 at 64 kbps and mono are requested
 where available, not guaranteed. The current tested fallback is WebM/Opus.
-There is no MP3 conversion, configured MAI provider, cloud upload queue or
-automatic upload. Android and iOS remain unverified. See `record-first.md`.
+An optional desktop helper uses an independently installed FFmpeg; there is no
+browser-side conversion. Durable consent and local job intent are not connected
+to the UI or a dispatcher. There is no configured MAI provider or automatic
+upload. Android and iOS remain unverified. See `record-first.md`.
 
 ## Milestone 1 local-core increment
 

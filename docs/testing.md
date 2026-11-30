@@ -43,6 +43,10 @@ FFmpeg is supplied separately and is not included in the repository.
 passed, but its runner lacked FFmpeg: three conversion tests and the
 browser-generated MP3 conversion were skipped there. CI now installs FFmpeg
 only as a test dependency when it is missing; the application does not bundle it.
+[Hosted run 46495545413](https://github.com/dvherk/silent-notetaker/actions/runs/46495545413)
+passed all jobs for `7871b43`: all six Python conversion tests ran, and Chrome's
+synthetic WebM was converted locally to verified mono 64 kbps MP3 without
+changing the original. The synthetic queue made no provider request.
 
 ## Milestone 1 local-core increment
 
